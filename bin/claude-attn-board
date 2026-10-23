@@ -57,6 +57,7 @@ Keys:  j/k or arrows    move the cursor between ALL rows (group headers
        mouse click      entry row -> jump; header row -> toggle fold
        mouse wheel      scroll the Claude section 3 lines per notch
        a                show all entries (ignore auto-fold), toggle
+       m                manual fold mode, toggle (folds stay as you left them)
        g / G            first / last row         q    quit
 
 ---- Port note (2026-10, port from the bash original) -------------------
@@ -303,11 +304,30 @@ def auto_fold(group):
     return not (group["unread"] > 0 or group["run"] > 0)
 
 
-def resolve_fold(group, show_all, fold_ovr):
+def toggle_manual_mode(manual, groups, show_all, fold_ovr):
+    """Pure core of `m`. `manual` is None in auto mode, or the manual
+    fold dict (cpath -> folded_bool) while manual mode is on. Entering
+    manual mode snapshots every group's effective fold state as it is
+    on screen right now, so the switch itself changes nothing visible.
+    Leaving manual mode returns None: the manual choices are discarded
+    and the auto rule (with an empty fold_ovr) applies again."""
+    if manual is not None:
+        return None
+    return {g["cpath"]: resolve_fold(g, show_all, fold_ovr) for g in groups}
+
+
+def resolve_fold(group, show_all, fold_ovr, manual=None):
     """Effective fold state for `group`. A manual override in fold_ovr
     (cpath -> (ts_at_toggle, folded_bool)) sticks until a NEWER event
     lands in that group, at which point it is expired (removed from
-    fold_ovr) and the auto rule applies again."""
+    fold_ovr) and the auto rule applies again.
+
+    While manual mode is on (`manual` is not None; test with `is not
+    None`, since an empty dict is still manual mode) fold_ovr is ignored
+    and the auto rule never applies: the manual dict alone decides, and
+    a group missing from it starts open."""
+    if manual is not None:
+        return False if show_all else manual.get(group["cpath"], False)
     folded = False if show_all else auto_fold(group)
     ovr = fold_ovr.get(group["cpath"])
     if ovr is not None:
@@ -319,19 +339,23 @@ def resolve_fold(group, show_all, fold_ovr):
     return folded
 
 
-def toggle_group_fold(group, folded_now, fold_ovr):
-    """Record a manual fold toggle for `group`, stamped with its current
-    newest-event ts so resolve_fold() can tell a later, newer event apart
-    from this same toggle."""
+def toggle_group_fold(group, folded_now, fold_ovr, manual=None):
+    """Record a manual fold toggle for `group`. In auto mode it is stamped
+    with the group's current newest-event ts so resolve_fold() can tell a
+    later, newer event apart from this same toggle. In manual mode it is
+    written to the manual dict instead and never expires."""
+    if manual is not None:
+        manual[group["cpath"]] = not folded_now
+        return
     fold_ovr[group["cpath"]] = (group["newest"], not folded_now)
 
 
-def build_rows(groups, show_all, fold_ovr):
+def build_rows(groups, show_all, fold_ovr, manual=None):
     """The flat, visible row list for the Claude section: one header row
     per group, followed by its entries unless the group is folded."""
     rows = []
     for g in groups:
-        folded = resolve_fold(g, show_all, fold_ovr)
+        folded = resolve_fold(g, show_all, fold_ovr, manual)
         rows.append({"kind": "header", "cpath": g["cpath"], "key": None,
                       "group": g, "folded": folded})
         if not folded:
@@ -585,6 +609,7 @@ def handle_key(key, rows, idx):
       {"type": "toggle", "cpath": ...}
       {"type": "jump", "cpath": ..., "key": ...}
       {"type": "show_all"}
+      {"type": "manual_mode"}
       {"type": "quit"}
     """
     n = len(rows)
@@ -602,6 +627,8 @@ def handle_key(key, rows, idx):
     if n == 0:
         if key == "a":
             return 0, {"type": "show_all"}
+        if key == "m":
+            return 0, {"type": "manual_mode"}
         if key == "q":
             return 0, {"type": "quit"}
         return 0, None
@@ -614,6 +641,8 @@ def handle_key(key, rows, idx):
         return idx, {"type": "toggle", "cpath": row["cpath"]}
     if key == "a":
         return idx, {"type": "show_all"}
+    if key == "m":
+        return idx, {"type": "manual_mode"}
     if key == "q":
         return idx, {"type": "quit"}
     return idx, None
@@ -749,23 +778,24 @@ def group_by_cpath(groups, cpath):
     return None
 
 
-def ensure_group_unfolded(groups, show_all, fold_ovr, cpath):
+def ensure_group_unfolded(groups, show_all, fold_ovr, cpath, manual=None):
     """If the group at `cpath` is currently folded, force it open via
     the SAME override mechanism a manual toggle uses (toggle_group_fold)
     -- a search match landing inside a folded group behaves exactly
     like a user-initiated unfold, including its later expiry rule once
-    a newer event lands in that group. Returns True when it changed
-    anything."""
+    a newer event lands in that group (in manual mode: no expiry, same
+    as any other manual toggle). Returns True when it changed anything."""
     g = group_by_cpath(groups, cpath)
     if g is None:
         return False
-    if resolve_fold(g, show_all, fold_ovr):
-        fold_ovr[cpath] = (g["newest"], False)
+    if resolve_fold(g, show_all, fold_ovr, manual):
+        toggle_group_fold(g, True, fold_ovr, manual)
         return True
     return False
 
 
-def search_incremental(groups, show_all, fold_ovr, query, anchor_id):
+def search_incremental(groups, show_all, fold_ovr, query, anchor_id,
+                       manual=None):
     """Pure core of one incremental `/` keystroke: locate the first
     match at or after `anchor_id`'s row position (wrapping to the top),
     unfolding its group if needed, and return the new cursor id -- or
@@ -783,11 +813,13 @@ def search_incremental(groups, show_all, fold_ovr, query, anchor_id):
     if match_idx is None:
         return None
     match_row = full_rows[match_idx]
-    ensure_group_unfolded(groups, show_all, fold_ovr, match_row["cpath"])
+    ensure_group_unfolded(groups, show_all, fold_ovr, match_row["cpath"],
+                          manual)
     return cursor_id_for_row(match_row)
 
 
-def search_jump(groups, show_all, fold_ovr, query, anchor_id, forward):
+def search_jump(groups, show_all, fold_ovr, query, anchor_id, forward,
+                manual=None):
     """Pure core of n/N: the next/previous match from the cursor,
     wrapping around the whole list. Returns (new_cursor_id_or_None,
     status_msg_or_None) -- the cursor id is None only when `query` is
@@ -801,7 +833,8 @@ def search_jump(groups, show_all, fold_ovr, query, anchor_id, forward):
     if match_idx is None:
         return None, search_not_found_status(query)
     match_row = full_rows[match_idx]
-    ensure_group_unfolded(groups, show_all, fold_ovr, match_row["cpath"])
+    ensure_group_unfolded(groups, show_all, fold_ovr, match_row["cpath"],
+                          manual)
     return cursor_id_for_row(match_row), search_wrap_status(wrap, query)
 
 
@@ -1282,7 +1315,7 @@ def build_bell_section(bell_rows, width):
 
 def build_frame(groups, now, show_all, fold_ovr, cursor, prev_idx, scroll,
                  width, height, interval, usage_cache, bell_rows,
-                 status_msg, last_search=None):
+                 status_msg, last_search=None, manual=None):
     """Assemble one full frame from already-gathered data (see
     gather_refresh() for the I/O that produces `groups`/`bell_rows`/
     `usage_cache`) -- this function itself does no I/O, so a key or
@@ -1299,7 +1332,7 @@ def build_frame(groups, now, show_all, fold_ovr, cursor, prev_idx, scroll,
     and `idx` (the cursor's index into `rows`)."""
     namecap, metacap = row_geometry(width)
     hdrcap = header_geometry(width)
-    rows = build_rows(groups, show_all, fold_ovr)
+    rows = build_rows(groups, show_all, fold_ovr, manual)
     idx = locate_cursor(rows, cursor, prev_idx)
     if rows:
         idx = max(0, min(idx, len(rows) - 1))
@@ -1575,6 +1608,7 @@ def main(argv):
 
     show_all = False
     fold_ovr = {}
+    manual = None  # None = auto mode; a dict while manual mode (`m`) is on
     cursor = None
     idx = 0
     scroll = 0
@@ -1586,11 +1620,13 @@ def main(argv):
     search_anchor = None
     search_saved_cursor = None
     search_saved_fold_ovr = None
+    search_saved_manual = None
 
     def stdscr_main(stdscr):
-        nonlocal show_all, fold_ovr, cursor, idx, scroll, status_msg, \
-            status_expire, search_mode, search_query, last_search, \
-            search_anchor, search_saved_cursor, search_saved_fold_ovr
+        nonlocal show_all, fold_ovr, manual, cursor, idx, scroll, \
+            status_msg, status_expire, search_mode, search_query, \
+            last_search, search_anchor, search_saved_cursor, \
+            search_saved_fold_ovr, search_saved_manual
         curses.curs_set(0)
         stdscr.nodelay(False)
         try:
@@ -1621,7 +1657,8 @@ def main(argv):
             no nonlocal needed)."""
             nonlocal show_all, status_msg, status_expire, cursor, \
                 search_mode, search_query, last_search, search_anchor, \
-                search_saved_cursor, search_saved_fold_ovr
+                search_saved_cursor, search_saved_fold_ovr, manual, \
+                search_saved_manual
             if action is None:
                 return False
             if action["type"] == "quit":
@@ -1629,11 +1666,19 @@ def main(argv):
             if action["type"] == "show_all":
                 show_all = not show_all
                 fold_ovr.clear()
+            elif action["type"] == "manual_mode":
+                # Entering snapshots what is on screen; leaving discards
+                # the manual choices. Both transitions start fold_ovr
+                # from empty, so no auto-mode override leaks across.
+                manual = toggle_manual_mode(manual, frame["groups"],
+                                            show_all, fold_ovr)
+                fold_ovr.clear()
             elif action["type"] == "toggle":
                 for g in frame["groups"]:
                     if g["cpath"] == action["cpath"]:
-                        folded_now = resolve_fold(g, show_all, fold_ovr)
-                        toggle_group_fold(g, folded_now, fold_ovr)
+                        folded_now = resolve_fold(g, show_all, fold_ovr,
+                                                  manual)
+                        toggle_group_fold(g, folded_now, fold_ovr, manual)
                         break
             elif action["type"] == "search_start":
                 search_mode = True
@@ -1641,12 +1686,14 @@ def main(argv):
                 search_anchor = cursor
                 search_saved_cursor = cursor
                 search_saved_fold_ovr = dict(fold_ovr)
+                search_saved_manual = (None if manual is None
+                                       else dict(manual))
                 status_msg = None
             elif action["type"] == "search_next":
                 if last_search:
                     new_cursor, msg = search_jump(
                         frame["groups"], show_all, fold_ovr, last_search,
-                        cursor, action["forward"])
+                        cursor, action["forward"], manual)
                     if new_cursor is not None:
                         cursor = new_cursor
                     if msg:
@@ -1694,7 +1741,7 @@ def main(argv):
                                  idx, scroll, width, height, interval,
                                  usage_cache, bell_rows, status_msg,
                                  search_query if search_mode else
-                                 last_search)
+                                 last_search, manual)
             cursor = frame["cursor"]
             idx = frame["idx"]
             scroll = frame["scroll"]
@@ -1738,7 +1785,7 @@ def main(argv):
                             if not res["exit"]:
                                 new_cursor = search_incremental(
                                     frame["groups"], show_all, fold_ovr,
-                                    search_query, search_anchor)
+                                    search_query, search_anchor, manual)
                                 if new_cursor is not None:
                                     cursor = new_cursor
                             else:
@@ -1749,6 +1796,9 @@ def main(argv):
                                     cursor = search_saved_cursor
                                     fold_ovr.clear()
                                     fold_ovr.update(search_saved_fold_ovr)
+                                    if manual is not None:
+                                        manual.clear()
+                                        manual.update(search_saved_manual)
                         # Any search-mode key ends the burst: the row
                         # list, fold state or mode itself may have just
                         # changed, and the next queued key must be

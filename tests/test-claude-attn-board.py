@@ -1344,5 +1344,170 @@ class BuildFrameSearchHintTests(unittest.TestCase):
         self.assertIn("/ search", title_line)
 
 
+# ---------------------------------------------------------------------
+# 28. manual fold mode (`m`): while it is on, the user owns fold state
+# ---------------------------------------------------------------------
+class ManualModeKeyTests(unittest.TestCase):
+    def test_m_returns_manual_mode_action_in_normal_mode(self):
+        rows = mk_rows()
+        idx, action = board.handle_key("m", rows, 1)
+        self.assertEqual(idx, 1)
+        self.assertEqual(action, {"type": "manual_mode"})
+
+    def test_m_returns_manual_mode_action_on_empty_inbox(self):
+        _, action = board.handle_key("m", [], 0)
+        self.assertEqual(action, {"type": "manual_mode"})
+
+    def test_m_is_literal_text_in_search_mode(self):
+        res = board.handle_search_key("m", "fo")
+        self.assertEqual(res, {"query": "fom", "exit": False,
+                                "confirm": False})
+
+
+def mk_manual_group(cpath, unread=0, read=1, run=0, newest=1000):
+    return {"cpath": cpath, "newest": newest, "unread": unread,
+            "read": read, "run": run, "entries": []}
+
+
+class ManualModeEnterTests(unittest.TestCase):
+    def test_entering_freezes_current_states(self):
+        groups = [mk_manual_group("/p/folded", unread=0, read=2),
+                  mk_manual_group("/p/open", unread=1, read=0)]
+        manual = board.toggle_manual_mode(None, groups, False, {})
+        self.assertTrue(board.resolve_fold(groups[0], False, {}, manual))
+        self.assertFalse(board.resolve_fold(groups[1], False, {}, manual))
+
+    def test_entering_snapshots_effective_state_not_auto_state(self):
+        # The user opened an auto-folded group earlier; entering manual
+        # mode must keep it open, because that is what is on screen.
+        groups = [mk_manual_group("/p/folded", unread=0, read=2,
+                                  newest=1000)]
+        fold_ovr = {"/p/folded": (1000, False)}
+        manual = board.toggle_manual_mode(None, groups, False, fold_ovr)
+        self.assertFalse(board.resolve_fold(groups[0], False, {}, manual))
+
+    def test_build_rows_hides_entries_of_frozen_folded_group(self):
+        e = board.Entry("k1", 100, "waiting", "a:0", "w", "inner",
+                         "/p/folded", "", "")
+        groups = [mk_manual_group("/p/folded", unread=0, read=1, newest=100)]
+        groups[0]["entries"] = [(e, {"kind": "read", "age": 5})]
+        manual = board.toggle_manual_mode(None, groups, False, {})
+        rows = board.build_rows(groups, False, {}, manual)
+        self.assertEqual([r["kind"] for r in rows], ["header"])
+
+
+class ManualModeToggleTests(unittest.TestCase):
+    def test_o_toggles_both_ways_and_persists_across_new_events(self):
+        groups = [mk_manual_group("/p/a", unread=0, read=2, newest=100)]
+        g = groups[0]
+        fold_ovr = {}  # shared across calls: an expiring override would
+        #                land here, and the assertions must see it
+        manual = board.toggle_manual_mode(None, groups, False, fold_ovr)
+        self.assertTrue(board.resolve_fold(g, False, fold_ovr, manual))
+        board.toggle_group_fold(g, True, fold_ovr, manual)  # o: open
+        self.assertFalse(board.resolve_fold(g, False, fold_ovr, manual))
+        g["newest"] = 500  # a new event lands in the group
+        self.assertFalse(board.resolve_fold(g, False, fold_ovr, manual))
+        board.toggle_group_fold(g, False, fold_ovr, manual)  # o: folded
+        self.assertTrue(board.resolve_fold(g, False, fold_ovr, manual))
+        g["newest"] = 600
+        self.assertTrue(board.resolve_fold(g, False, fold_ovr, manual))
+
+
+class ManualModeNoAutoRuleTests(unittest.TestCase):
+    def test_new_event_in_folded_group_does_not_open_it(self):
+        groups = [mk_manual_group("/p/a", unread=0, read=2, newest=100)]
+        manual = board.toggle_manual_mode(None, groups, False, {})
+        g = groups[0]
+        g["newest"], g["unread"], g["read"] = 300, 1, 1  # new unread event
+        self.assertTrue(board.resolve_fold(g, False, {}, manual))
+
+    def test_open_group_whose_entries_all_read_does_not_fold(self):
+        groups = [mk_manual_group("/p/b", unread=1, read=0, newest=200)]
+        manual = board.toggle_manual_mode(None, groups, False, {})
+        g = groups[0]
+        g["unread"], g["read"] = 0, 1  # every entry has now been read
+        self.assertFalse(board.resolve_fold(g, False, {}, manual))
+
+
+class ManualModeNewGroupTests(unittest.TestCase):
+    def test_group_first_seen_while_manual_starts_open(self):
+        manual = board.toggle_manual_mode(None, [], False, {})
+        # Auto would fold this group (nothing unread, nothing running).
+        newg = mk_manual_group("/p/new", unread=0, read=3, run=0)
+        self.assertFalse(board.resolve_fold(newg, False, {}, manual))
+
+
+class ManualModeLeaveTests(unittest.TestCase):
+    def test_leaving_manual_mode_discards_manual_state(self):
+        groups = [mk_manual_group("/p/a", unread=0, read=2, newest=100)]
+        manual = board.toggle_manual_mode(None, groups, False, {})
+        board.toggle_group_fold(groups[0], True, {}, manual)  # user opens it
+        self.assertIsNone(board.toggle_manual_mode(manual, groups, False, {}))
+
+    def test_reentering_after_leaving_snapshots_auto_state_not_old_choice(self):
+        groups = [mk_manual_group("/p/a", unread=0, read=2, newest=100)]
+        manual = board.toggle_manual_mode(None, groups, False, {})
+        board.toggle_group_fold(groups[0], True, {}, manual)  # open, manually
+        manual = board.toggle_manual_mode(manual, groups, False, {})  # leave
+        self.assertTrue(board.resolve_fold(groups[0], False, {}))  # auto folds
+        again = board.toggle_manual_mode(None, groups, False, {})  # re-enter
+        self.assertTrue(board.resolve_fold(groups[0], False, {}, again))
+
+
+class ManualModeShowAllTests(unittest.TestCase):
+    def test_show_all_opens_everything_while_manual(self):
+        groups = [mk_manual_group("/p/folded", unread=0, read=2),
+                  mk_manual_group("/p/open", unread=1, read=0)]
+        manual = board.toggle_manual_mode(None, groups, False, {})
+        self.assertFalse(board.resolve_fold(groups[0], True, {}, manual))
+        self.assertFalse(board.resolve_fold(groups[1], True, {}, manual))
+
+    def test_turning_show_all_off_returns_to_manual_states(self):
+        groups = [mk_manual_group("/p/folded", unread=0, read=2),
+                  mk_manual_group("/p/open", unread=1, read=0)]
+        manual = board.toggle_manual_mode(None, groups, False, {})
+        self.assertFalse(board.resolve_fold(groups[0], True, {}, manual))
+        self.assertTrue(board.resolve_fold(groups[0], False, {}, manual))
+        self.assertFalse(board.resolve_fold(groups[1], False, {}, manual))
+
+
+class ManualModeSearchUnfoldTests(unittest.TestCase):
+    def test_ensure_group_unfolded_opens_folded_group_while_manual(self):
+        groups = [mk_manual_group("/p1", unread=0, read=1, newest=1000)]
+        manual = board.toggle_manual_mode(None, groups, False, {})
+        fold_ovr = {}
+        changed = board.ensure_group_unfolded(groups, False, fold_ovr, "/p1",
+                                               manual)
+        self.assertTrue(changed)
+        self.assertFalse(board.resolve_fold(groups[0], False, fold_ovr,
+                                             manual))
+        groups[0]["newest"] = 1001  # a newer event: the unfold must stay
+        self.assertFalse(board.resolve_fold(groups[0], False, fold_ovr,
+                                             manual))
+
+    def test_search_incremental_in_manual_mode_unfolds_match_group(self):
+        _, groups = mk_full_search_rows()
+        manual = board.toggle_manual_mode(None, groups, False, {})
+        fold_ovr = {}
+        cursor = board.search_incremental(groups, False, fold_ovr, "needle",
+                                           None, manual)
+        self.assertEqual(cursor, ("entry", "k1", "/p1"))
+        self.assertFalse(board.resolve_fold(groups[1], False, fold_ovr,
+                                             manual))
+
+    def test_search_jump_in_manual_mode_unfolds_match_group(self):
+        _, groups = mk_full_search_rows()
+        manual = board.toggle_manual_mode(None, groups, False, {})
+        fold_ovr = {}
+        anchor = board.cursor_id_for_row(
+            board.build_rows(groups, True, {})[0])  # header /p0
+        new_cursor, _ = board.search_jump(groups, False, fold_ovr, "needle",
+                                           anchor, True, manual)
+        self.assertEqual(new_cursor, ("entry", "k1", "/p1"))
+        self.assertFalse(board.resolve_fold(groups[1], False, fold_ovr,
+                                             manual))
+
+
 if __name__ == "__main__":
     unittest.main()
