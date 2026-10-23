@@ -1341,11 +1341,16 @@ def build_frame(groups, now, show_all, fold_ovr, cursor, prev_idx, scroll,
     row_actions_head = []
 
     ts = time.strftime("%H:%M:%S")
-    hint = ("(every %ss · j/k move · Enter jump/fold · "
-            "/ search · a all · q quit)") % fmt_interval(interval)
     title_text = " tmux attention board "
-    if disp_width(title_text) + disp_width(ts) + 2 + disp_width(hint) > width:
-        hint = "(every %ss)" % fmt_interval(interval)
+    if manual is not None:
+        # Manual mode always shows the short form with the marker, so the
+        # mode stays visible at any width (the full key hint is dropped).
+        hint = "(every %ss · [MANUAL])" % fmt_interval(interval)
+    else:
+        hint = ("(every %ss · j/k move · Enter jump/fold · "
+                "/ search · a all · q quit)") % fmt_interval(interval)
+        if disp_width(title_text) + disp_width(ts) + 2 + disp_width(hint) > width:
+            hint = "(every %ss)" % fmt_interval(interval)
     lines.append([(title_text, "bold"), (ts, None), ("  ", None),
                    (hint, "dim")])
     row_actions_head.append(None)

@@ -1472,6 +1472,23 @@ class ManualModeShowAllTests(unittest.TestCase):
         self.assertFalse(board.resolve_fold(groups[1], False, {}, manual))
 
 
+class ManualModeHintTests(unittest.TestCase):
+    def title_line(self, manual, width=100):
+        frame = board.build_frame([], 1000, False, {}, None, 0, 0, width,
+                                   20, 3, None, [], None, manual=manual)
+        return board.plain_text(frame["lines"][0])
+
+    def test_manual_mode_title_shows_marker_at_width_100(self):
+        line = self.title_line({})  # {} is still manual mode
+        self.assertIn("(every 3s · [MANUAL])", line)
+        self.assertLessEqual(board.disp_width(line), 100)
+
+    def test_auto_mode_title_keeps_full_hint_at_width_100(self):
+        line = self.title_line(None)
+        self.assertIn("a all · q quit)", line)
+        self.assertNotIn("[MANUAL]", line)
+
+
 class ManualModeSearchUnfoldTests(unittest.TestCase):
     def test_ensure_group_unfolded_opens_folded_group_while_manual(self):
         groups = [mk_manual_group("/p1", unread=0, read=1, newest=1000)]
