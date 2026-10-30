@@ -65,4 +65,19 @@ esac
 # the private default this wrapper exists to enforce. `--` forces glab to
 # treat every remaining argument as a positional file path, regardless of
 # its spelling.
-exec glab snippet create --personal --title "$title" --visibility "$visibility" -- "${files[@]}"
+#
+# GitLab rejects a snippet file_path that is absolute or contains "..", and glab
+# sends the path exactly as given (400 "files[0][file_path] should be a valid
+# file path"). So stage each file under its basename in a temp dir and run glab
+# from there, which makes every file_path a plain relative name.
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+names=()
+for f in "${files[@]}"; do
+    b=$(basename "$f")
+    [ ! -e "$stage/$b" ] || die "two files share the basename: $b"
+    ln -s "$(realpath "$f")" "$stage/$b"
+    names+=("$b")
+done
+cd "$stage"
+glab snippet create --personal --title "$title" --visibility "$visibility" -- "${names[@]}"
