@@ -24,6 +24,11 @@
 # that was supposed to catch a stale binary stops moving exactly when work is
 # happening. A content hash of the sources that actually go into the binary
 # moves when and only when they do.
+#
+# `check-stamp` therefore compares ONLY the content hash. HEAD stays in the stamp
+# as provenance (which commit a binary was built at), but comparing it reported
+# every binary STALE after any commit anywhere in this repo -- a glab-snip change
+# with an identical source hash did exactly that on 2026-11-01.
 
 PREFIX  ?= $(HOME)/bin
 CARGO   ?= cargo
@@ -85,7 +90,7 @@ check-stamp:
 	    fail=1; continue; \
 	  fi; \
 	  got=$$($(PREFIX)/$$b --stamp 2>/dev/null); \
-	  if [ "$$got" != "$(STAMP)" ]; then \
+	  if [ "$${got##*-}" != "$(SRC_HASH)" ]; then \
 	    echo "STALE: $(PREFIX)/$$b built from '$$got', tree is '$(STAMP)' -- run: make -C $(CURDIR) install" >&2; \
 	    fail=1; \
 	  fi; \
