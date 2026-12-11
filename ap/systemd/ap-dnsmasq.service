@@ -1,0 +1,13 @@
+[Unit]
+Description=DHCP for the access point (drives the system dnsmasq.service)
+Requires=ap-net.service
+# After hostapd: dnsmasq binds the wlan address (bind-interfaces), and hostapd
+# switches the interface to AP mode, which can bounce the link.
+After=ap-net.service ap-hostapd.service
+PartOf=ap.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=%h/env-config/ap/ap-ctl dnsmasq-up
+ExecStop=%h/env-config/ap/ap-ctl dnsmasq-down

@@ -1,0 +1,11 @@
+[Unit]
+Description=hostapd access point (SSID from ap/hostapd.conf)
+Requires=ap-net.service
+After=ap-net.service
+PartOf=ap.target
+
+[Service]
+Type=simple
+ExecStart=%h/env-config/ap/ap-ctl hostapd
+Restart=on-failure
+RestartSec=3

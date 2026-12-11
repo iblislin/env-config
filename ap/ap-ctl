@@ -1,0 +1,91 @@
+#!/bin/bash
+# Helper behind the ap-*.service user units. Run as the normal user; every
+# privileged step goes through `sudo -n` (this host has NOPASSWD sudo), because
+# a `systemd --user` manager cannot grant CAP_NET_ADMIN to a service itself.
+#
+#   ap-ctl net-up        bring the wlan up with AP_ADDR, add NAT rules
+#   ap-ctl net-down      remove NAT rules and the address
+#   ap-ctl render        write the runtime hostapd.conf (with passphrase) and exit
+#   ap-ctl hostapd       run hostapd in the foreground
+#   ap-ctl dnsmasq-up    start the system dnsmasq.service (DHCP)
+#   ap-ctl dnsmasq-down  stop it again
+#
+# DHCP is the *system* dnsmasq.service on purpose: the AppArmor profile for
+# dnsmasq only lets it read /etc/dnsmasq.conf, so a config kept in this repo
+# (or rendered into $XDG_RUNTIME_DIR) is denied. /etc/dnsmasq.conf is therefore
+# the live DHCP config; ap/dnsmasq.conf is only a reference copy.
+
+set -euo pipefail
+
+here=$(dirname "$(readlink -f "$0")")
+# shellcheck source=ap.env
+. "$here/ap.env"
+
+run=${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR is not set}/ap
+
+# The wifi passphrase is deliberately NOT in hostapd.conf (this repo is public).
+# It lives outside the repo, in a mode-600 file, one line.
+psk_file=${XDG_CONFIG_HOME:-$HOME/.config}/ap/wpa_passphrase
+
+# Copy hostapd.conf into $run with `interface=` replaced by $WNIC and the
+# passphrase appended. The copy holds the secret, so it is mode 600 in a mode 700 dir.
+render_hostapd() {
+    [ -s "$psk_file" ] || { echo "ap-ctl: missing or empty $psk_file (one line: the WPA passphrase)" >&2; exit 1; }
+    install -d -m 700 "$run"
+    (
+        umask 077
+        sed -E "s/^interface=.*/interface=$WNIC/" "$here/hostapd.conf"
+        printf 'wpa_passphrase=%s\n' "$(head -n1 "$psk_file")"
+    ) >"$run/hostapd.conf"
+}
+
+# Refuse to start DHCP on a different interface than the one hostapd serves:
+# that mismatch (after moving the USB dongle) is what left dnsmasq.conf stale.
+check_dnsmasq_iface() {
+    local live
+    live=$(sed -nE 's/^interface=//p' /etc/dnsmasq.conf)
+    if [ "$live" != "$WNIC" ]; then
+        echo "ap-ctl: /etc/dnsmasq.conf has interface=${live:-<none>} but ap.env has WNIC=$WNIC;" \
+             "fix one of them (dnsmasq.conf is root-owned, so edit it with sudo)" >&2
+        exit 1
+    fi
+}
+
+case ${1:-} in
+    net-up)
+        sudo -n ip link set "$WNIC" up
+        sudo -n ip addr replace "$AP_ADDR" dev "$WNIC"
+        sudo -n "$here/nat.sh" up
+        ;;
+    net-down)
+        sudo -n "$here/nat.sh" down
+        sudo -n ip addr flush dev "$WNIC" || true
+        sudo -n ip link set "$WNIC" down || true
+        ;;
+    render)
+        render_hostapd
+        ;;
+    hostapd)
+        render_hostapd
+        exec sudo -n hostapd "$run/hostapd.conf"
+        ;;
+    dnsmasq-up)
+        check_dnsmasq_iface
+        # hostapd (Type=simple) counts as started before the AP is actually up;
+        # bind-interfaces needs the interface already in AP mode with its address.
+        for _ in $(seq 40); do
+            iw dev "$WNIC" info 2>/dev/null | grep -q 'type AP' && break
+            sleep 0.5
+        done
+        iw dev "$WNIC" info 2>/dev/null | grep -q 'type AP' ||
+            { echo "ap-ctl: $WNIC is not in AP mode after 20s; is hostapd running?" >&2; exit 1; }
+        sudo -n systemctl start dnsmasq.service
+        ;;
+    dnsmasq-down)
+        sudo -n systemctl stop dnsmasq.service
+        ;;
+    *)
+        echo "usage: ${0##*/} net-up|net-down|render|hostapd|dnsmasq-up|dnsmasq-down" >&2
+        exit 2
+        ;;
+esac

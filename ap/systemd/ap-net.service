@@ -1,0 +1,9 @@
+[Unit]
+Description=AP network setup (wlan address + NAT rules)
+PartOf=ap.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=%h/env-config/ap/ap-ctl net-up
+ExecStop=%h/env-config/ap/ap-ctl net-down
