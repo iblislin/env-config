@@ -2,3 +2,8 @@
 Description=Wifi access point (hostapd + dnsmasq + NAT)
 Wants=ap-net.service ap-hostapd.service ap-dnsmasq.service
 After=ap-net.service ap-hostapd.service ap-dnsmasq.service
+
+# `systemctl --user enable ap.target` starts it with the user manager: at login, or
+# already at boot when lingering is on (`loginctl show-user`).
+[Install]
+WantedBy=default.target

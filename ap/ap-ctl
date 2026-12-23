@@ -53,6 +53,13 @@ check_dnsmasq_iface() {
 
 case ${1:-} in
     net-up)
+        # At boot the user manager can be ahead of the USB dongle and its driver.
+        for _ in $(seq 60); do
+            [ -e "/sys/class/net/$WNIC" ] && break
+            sleep 0.5
+        done
+        [ -e "/sys/class/net/$WNIC" ] ||
+            { echo "ap-ctl: $WNIC did not appear within 30s; is the dongle plugged in?" >&2; exit 1; }
         sudo -n ip link set "$WNIC" up
         sudo -n ip addr replace "$AP_ADDR" dev "$WNIC"
         sudo -n "$here/nat.sh" up
