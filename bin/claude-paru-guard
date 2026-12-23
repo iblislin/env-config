@@ -28,14 +28,15 @@ cmd="$(printf '%s' "$payload" | jq -r '.tool_input.command // empty' 2>/dev/null
 # "invoking" from "quoting".
 printf '%s' "$cmd" | grep -q 'tool_input' && exit 0
 
-# The first option token belonging to a `pacman` (or `sudo pacman`) invocation.
-# `paru` cannot match here: the pattern needs the literal string pacman.
-op="$(printf '%s' "$cmd" \
+# The option token of EVERY `pacman` (or `sudo pacman`) invocation in the command.
+# Looking at the first one only let `pacman -Si x; sudo pacman -S x` through
+# (2026-12-23). `paru` cannot match: the pattern needs the literal string pacman.
+ops="$(printf '%s' "$cmd" \
       | grep -oE '(^|[;&|[:space:]])(sudo[[:space:]]+)?pacman[[:space:]]+-{1,2}[A-Za-z-]+' \
-      | head -1 \
       | grep -oE '\-{1,2}[A-Za-z-]+$')" || true
-[ -n "${op:-}" ] || exit 0
+[ -n "${ops:-}" ] || exit 0
 
+while IFS= read -r op; do
 case "$op" in
     # -S plus only sync/upgrade/download/clean modifiers. -Ss, -Si, -Sl, -Sg and
     # -Sp deliberately fall through to the allow branch.
@@ -52,5 +53,6 @@ case "$op" in
         exit 0
         ;;
 esac
+done <<<"$ops"
 
 exit 0
