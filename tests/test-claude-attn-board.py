@@ -490,6 +490,72 @@ class CleanupStaleTests(unittest.TestCase):
         self.assertTrue(os.path.isdir(self.viewed_dir))
 
 
+class CleanupStaleBootTests(unittest.TestCase):
+    """An entry written before the current boot describes a session that
+    cannot still be running, whatever tmux says about its window today: the
+    same session/window names are usually recreated after a reboot."""
+
+    BOOT = 500
+    ANSWERED = CleanupStaleTests.ANSWERED
+    setUp = CleanupStaleTests.setUp
+    tearDown = CleanupStaleTests.tearDown
+    write = CleanupStaleTests.write
+
+    def exists(self, name):
+        return os.path.exists(os.path.join(self.state_dir, name))
+
+    def test_pre_boot_entry_removed_though_window_exists_again(self):
+        self.write("k-before", 499)
+        self.write("k-after", 500)
+        board.cleanup_stale(self.state_dir, self.viewed_dir,
+                             {"k-before", "k-after"}, self.ANSWERED,
+                             1000, 0, 40, boot_ts=self.BOOT)
+        self.assertFalse(self.exists("k-before"))
+        self.assertTrue(self.exists("k-after"))
+
+    def test_pre_boot_entry_removed_though_socket_is_gone(self):
+        self.write("k-before", 499, sockname="never-recreated")
+        board.cleanup_stale(self.state_dir, self.viewed_dir, set(),
+                             self.ANSWERED, 1000, 0, 40, boot_ts=self.BOOT)
+        self.assertFalse(self.exists("k-before"))
+
+    def test_gather_refresh_evicts_entries_from_before_this_boot(self):
+        self.write("k-ancient", 1)
+        self.write("k-fresh", int(time.time()))
+        saved = os.environ.get("ATTN_SOCKETS")
+        os.environ["ATTN_SOCKETS"] = ""  # never touch a real tmux server
+        try:
+            board.gather_refresh(
+                self.state_dir, os.path.join(self.state_dir, ".focus"),
+                self.viewed_dir, 300, int(time.time()),
+                lambda argv: None, evict=True)
+        finally:
+            if saved is None:
+                del os.environ["ATTN_SOCKETS"]
+            else:
+                os.environ["ATTN_SOCKETS"] = saved
+        self.assertFalse(self.exists("k-ancient"))
+        self.assertTrue(self.exists("k-fresh"))
+
+
+class BootTimeTests(unittest.TestCase):
+    def read(self, text):
+        with tempfile.NamedTemporaryFile("w", delete=False) as f:
+            f.write(text)
+        self.addCleanup(os.remove, f.name)
+        return board.boot_time(f.name)
+
+    def test_reads_btime_line(self):
+        self.assertEqual(self.read("cpu  1 2 3\nbtime 1700000000\nx 1\n"),
+                         1700000000)
+
+    def test_unreadable_means_no_boot_eviction(self):
+        self.assertEqual(board.boot_time("/nonexistent/stat"), 0)
+
+    def test_missing_line_means_no_boot_eviction(self):
+        self.assertEqual(self.read("cpu  1 2 3\n"), 0)
+
+
 class ListWindowKeysAnsweredTests(unittest.TestCase):
     def test_reports_which_sockets_answered(self):
         def fake_run_query(argv):

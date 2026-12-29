@@ -938,13 +938,30 @@ def read_viewed_ts(viewed_dir, key):
         return 0
 
 
+def boot_time(stat_path="/proc/stat"):
+    """Unix time of the current boot, from the kernel's `btime` line. 0 when
+    it cannot be read, which turns the pre-boot eviction off rather than
+    guessing."""
+    try:
+        with open(stat_path) as f:
+            for line in f:
+                if line.startswith("btime "):
+                    return int(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        pass
+    return 0
+
+
 def cleanup_stale(state_dir, viewed_dir, window_exists_keys,
-                   answered_sockets, now, max_age, cap):
+                   answered_sockets, now, max_age, cap, boot_ts=0):
     """Inbox upkeep, 3 passes (mirrors the bash original, plus the
     answered_sockets guard the bash original lacked):
-      1. drop entries for windows that no longer exist (ONLY when their
-         socket actually answered the query -- see list_window_keys), or
-         past MAX_AGE, or with an unparsable ts
+      1. drop entries written before boot_ts (no session survives a reboot,
+         and its window name is usually recreated, or its socket never is,
+         so neither check below would catch it), or for windows that no
+         longer exist (ONLY when their socket actually answered the query
+         -- see list_window_keys), or past MAX_AGE, or with an unparsable
+         ts
       2. evict the oldest entries beyond the history cap
       3. prune orphan .viewed/ stamps (no matching inbox entry left)
 
@@ -961,6 +978,9 @@ def cleanup_stale(state_dir, viewed_dir, window_exists_keys,
         path = os.path.join(state_dir, name)
         entry = parse_state_entry(name, raw)
         if entry is None:
+            _try_remove(path)
+            continue
+        if entry.ts < boot_ts:
             _try_remove(path)
             continue
         if max_age > 0 and (now - entry.ts) >= max_age:
@@ -1557,7 +1577,8 @@ def gather_refresh(sdir, focus_dir, viewed_dir, age_alert, now, run_query,
     if evict:
         win_keys, answered = list_window_keys(sockets, run_query)
         cleanup_stale(sdir, viewed_dir, win_keys, answered, now, max_age,
-                      keep_cap if keep_cap is not None else 10 ** 9)
+                      keep_cap if keep_cap is not None else 10 ** 9,
+                      boot_ts=boot_time())
     refresh_viewed(focus_dir, viewed_dir, sockets, run_query)
     entries = read_entries(sdir)
     viewed_ts_map = read_viewed_ts_map(viewed_dir, entries)
