@@ -13,7 +13,7 @@ _am-token() {
   verbs=(
     'grant:issue an approve ticket for this session'
     'status:show this session'\''s ticket'
-    'list:every ticket, plus runs that asked and had none'
+    'list:tickets of running sessions (-a for every ticket)'
     'scope:what --scope would default to in this directory'
     'revoke:drop this session'\''s ticket'
   )
@@ -41,8 +41,11 @@ _am-token() {
             '--ttl[expiry, or 0 for none (default 0)]:duration:(0 30m 2h 5h 3d)' \
             '*--scope[project glob(s) it may be spent on; repeatable]:project:->scope'
           ;;
+        list)
+          _arguments {-a,--all}'[include sessions that are not running]'
+          ;;
         *)
-          # status / list / scope / revoke take no arguments.
+          # status / scope / revoke take no arguments.
           ;;
       esac
       ;;
